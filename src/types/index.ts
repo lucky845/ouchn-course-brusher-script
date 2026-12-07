@@ -44,13 +44,28 @@ export enum QuestionType {
   COMPREHENSIVE = '综合题'
 }
 
-export interface Question {
-  number: number
+export interface QuestionImage {
+  src: string
+  alt: string
+}
+
+export interface QuestionContent {
   text: string
+  images: QuestionImage[]
+}
+
+export interface QuestionOption extends QuestionContent {
+  label: string
+}
+
+export interface Question extends QuestionContent {
+  id: string
+  number: string
+  anchorId?: string
   type: QuestionType
-  options: string[]
-  answer?: string
-  rawHtml?: string
+  options: QuestionOption[]
+  dropTargets: string[]
+  warnings: string[]
 }
 
 export interface Settings {

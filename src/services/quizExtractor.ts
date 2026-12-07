@@ -1,509 +1,176 @@
-/**
- * 题目提取服务
- * 兼容 Moodle 和 OUCHN 两种平台的 DOM 结构
- */
-import type { Question, ExtractResult } from '../types'
-import { QuestionType } from '../types'
-import { cleanText, isTextPlaceholder } from '../utils/text'
+import { QuestionType, type ExtractResult, type Question, type QuestionContent, type QuestionOption } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
+import { readQuizContent } from '../utils/quizContent'
+import { isTextPlaceholder } from '../utils/text'
 
-const QUIZ_URL_PATTERN = '/mod/quiz/'
-
-// ============ 选择器常量（集中管理） ============
-
-// Moodle 平台
-const MOODLE_SUBJECT_SELECTOR = '.que'
-const MOODLE_QTEXT_SELECTOR = '.qtext'
-const MOODLE_TYPE_CLASS_MAP: Array<{ className: string, type: QuestionType }> = [
-  { className: 'truefalse', type: QuestionType.TRUE_FALSE },
-  { className: 'multichoiceset', type: QuestionType.MULTIPLE_CHOICE },
-  { className: 'multichoice', type: QuestionType.SINGLE_CHOICE },
-  { className: 'shortanswer', type: QuestionType.SHORT_ANSWER },
-  { className: 'essay', type: QuestionType.ESSAY },
-  { className: 'match', type: QuestionType.MATCHING },
-  { className: 'numerical', type: QuestionType.NUMERICAL },
-  { className: 'calculated', type: QuestionType.CALCULATION },
-  { className: 'cloze', type: QuestionType.CLOZE },
-  { className: 'gapselect', type: QuestionType.CLOZE },
-  { className: 'ddwtos', type: QuestionType.DRAG_DROP },
-  { className: 'ordering', type: QuestionType.ORDERING }
+const QUESTION_SELECTOR = '.que, .subject'
+const FALLBACK_SELECTOR = '[id^="question-"], [class~="question"]'
+const STEM_SELECTOR = '.qtext, .subject-description'
+const NUMBER_SELECTOR = '.qno, .question-number, .subject-number, .subject-index, .info .no'
+const SUBQUESTION_SELECTOR = '.sub-subject'
+const ANSWER_INPUTS = '.answer input[type="radio"], .answer input[type="checkbox"]'
+const TYPE_CLASSES: Record<string, QuestionType> = {
+  truefalse: QuestionType.TRUE_FALSE,
+  multichoiceset: QuestionType.MULTIPLE_CHOICE,
+  shortanswer: QuestionType.SHORT_ANSWER,
+  essay: QuestionType.ESSAY,
+  match: QuestionType.MATCHING,
+  numerical: QuestionType.NUMERICAL,
+  calculated: QuestionType.CALCULATION,
+  cloze: QuestionType.CLOZE,
+  multianswer: QuestionType.CLOZE,
+  gapselect: QuestionType.CLOZE,
+  ddwtos: QuestionType.DRAG_DROP,
+  ddmatch: QuestionType.DRAG_DROP,
+  ddimageortext: QuestionType.DRAG_DROP,
+  ddmarker: QuestionType.DRAG_DROP,
+  ordering: QuestionType.ORDERING
+}
+const TYPE_TEXT: Array<[RegExp, QuestionType]> = [
+  [/单选/, QuestionType.SINGLE_CHOICE], [/多选/, QuestionType.MULTIPLE_CHOICE],
+  [/判断|是非|true.*false/i, QuestionType.TRUE_FALSE], [/论述/, QuestionType.ESSAY],
+  [/简答/, QuestionType.SHORT_ANSWER], [/完形填空|补全对话/, QuestionType.CLOZE],
+  [/填空/, QuestionType.FILL_BLANK], [/拖放/, QuestionType.DRAG_DROP],
+  [/匹配/, QuestionType.MATCHING], [/计算/, QuestionType.CALCULATION], [/排序/, QuestionType.ORDERING]
 ]
 
-// OUCHN 平台
-const OUCHN_SUBJECT_SELECTOR = '.subject'
-const OUCHN_SUB_SUBJECT_SELECTOR = '.sub-subject'
-const OUCHN_ANALYSIS_CLASS = 'analysis'
-const OUCHN_OPTION_SELECTOR = '.option'
-const OUCHN_OPTION_INDEX_SELECTOR = '.option-index'
-const OUCHN_OPTION_CONTENT_SELECTOR = '.option-content'
-const OUCHN_DESCRIPTION_SELECTOR = '.subject-description'
-const OUCHN_SUMMARY_SELECTOR = '.summary-sub-title'
-
-// 题型文字映射（优先级高于 class）
-const TYPE_TEXT_MAP: Array<{ pattern: RegExp, type: QuestionType }> = [
-  { pattern: /单选题|单选/, type: QuestionType.SINGLE_CHOICE },
-  { pattern: /多选题|多选/, type: QuestionType.MULTIPLE_CHOICE },
-  { pattern: /判断题|判断|true.*false|是非题/, type: QuestionType.TRUE_FALSE },
-  { pattern: /简答题|简答|论述题|论述/, type: QuestionType.SHORT_ANSWER },
-  { pattern: /填空题|填空/, type: QuestionType.FILL_BLANK },
-  { pattern: /匹配题|匹配/, type: QuestionType.MATCHING },
-  { pattern: /完形填空|补全对话/, type: QuestionType.CLOZE },
-  { pattern: /计算题|计算/, type: QuestionType.CALCULATION },
-  { pattern: /排序题|排序/, type: QuestionType.ORDERING }
-]
-
-// ============ 题型检测 ============
-
-/**
- * 检测题型 - 优先读取可见文字，再 class 兜底
- */
-function detectQuestionType(element: Element): QuestionType {
-  // 策略1：读取题型可见文字（OUCHN: .summary-sub-title, Moodle: .qtype 或 info 区域）
-  const summaryEl = element.querySelector(OUCHN_SUMMARY_SELECTOR)
-  const typeText = summaryEl?.textContent?.trim() || ''
-
-  // Moodle: 查找题号区域旁边的题型文字
-  const qnoEl = element.querySelector('.qno')
-  const infoText = qnoEl?.parentElement?.textContent?.trim() || ''
-
-  const fullText = typeText || infoText || ''
-
-  for (const { pattern, type } of TYPE_TEXT_MAP) {
-    if (pattern.test(fullText)) {
-      return type
-    }
+function detectType(element: Element, controls: HTMLInputElement[]): QuestionType {
+  if (element.classList.contains('multichoice')) {
+    return controls.some(input => input.type === 'checkbox') ? QuestionType.MULTIPLE_CHOICE : QuestionType.SINGLE_CHOICE
   }
-
-  // 策略2：读取 class（Moodle 风格）
-  const classStr = (element.className || '').toString()
-  for (const { className, type } of MOODLE_TYPE_CLASS_MAP) {
-    if (classStr.includes(className)) {
-      return type
-    }
+  for (const [name, type] of Object.entries(TYPE_CLASSES)) {
+    if (element.classList.contains(name)) return type
   }
-
-  // OUCHN: 检测 analysis class（综合题）
-  if (classStr.includes(OUCHN_ANALYSIS_CLASS)) {
-    return QuestionType.COMPREHENSIVE
-  }
-
-  // 策略3：检测输入控件
-  const hasRadio = !!element.querySelector('input[type="radio"]')
-  const hasCheckbox = !!element.querySelector('input[type="checkbox"]')
-  const hasSelect = !!element.querySelector('select')
-  const hasTextarea = !!element.querySelector('textarea')
-  const hasTextInput = !!element.querySelector('input[type="text"]')
-  const hasContentEditable = !!element.querySelector('[contenteditable="true"]')
-
-  if (hasRadio && !hasCheckbox) {
-    // 判断题：只有 2 个选项
-    const optionCount = element.querySelectorAll('.option, .answer input[type="radio"]').length
-    if (optionCount === 2) return QuestionType.TRUE_FALSE
-    return QuestionType.SINGLE_CHOICE
-  }
-  if (hasCheckbox) return QuestionType.MULTIPLE_CHOICE
-  if (hasSelect) return QuestionType.CLOZE
-  if (hasTextarea) return QuestionType.ESSAY
-  if (hasTextInput || hasContentEditable) return QuestionType.FILL_BLANK
-
+  const title = element.querySelector('.summary-sub-title, .qtype')?.textContent || ''
+  const identified = TYPE_TEXT.find(([pattern]) => pattern.test(title))
+  if (identified) return identified[1]
+  if (controls.some(input => input.type === 'checkbox')) return QuestionType.MULTIPLE_CHOICE
+  if (controls.length || element.querySelector('.option')) return QuestionType.SINGLE_CHOICE
+  if (element.querySelector('select')) return QuestionType.CLOZE
+  if (element.querySelector('textarea')) return QuestionType.ESSAY
+  if (element.querySelector('input[type="text"], [contenteditable="true"]')) return QuestionType.FILL_BLANK
   return QuestionType.UNKNOWN
 }
 
-// ============ 选项提取 ============
+function readOption(container: Element, content: Element = container): QuestionOption {
+  const labelNode = container.querySelector('.answernumber, .option-index')
+  const label = (labelNode?.textContent || '').trim().replace(/[.．、:：\s]+$/, '')
+  return { label, ...readQuizContent(content) }
+}
 
-/**
- * 提取选项 - 兼容 Moodle 和 OUCHN 两种结构
- * 关键：不要过滤单字母，因为选项可能被拆分成 "A" + 内容
- */
-function extractChoiceOptions(element: Element): string[] {
-  const options: string[] = []
-  const seen = new Set<string>()
-
-  const tryPush = (text: string) => {
-    if (!text) return
-    // 只过滤真正的占位符，不过滤单字母
-    const trimmed = text.trim()
-    if (isTextPlaceholder(trimmed)) return
-    const norm = trimmed.toLowerCase()
-    if (seen.has(norm)) return
-    seen.add(norm)
-    options.push(trimmed)
-  }
-
-  // 策略A：OUCHN 风格 - .option .option-content
-  const ouchnOptions = element.querySelectorAll(OUCHN_OPTION_SELECTOR)
-  if (ouchnOptions.length > 0) {
-    ouchnOptions.forEach((optEl) => {
-      // 优先 .option-content
-      const contentEl = optEl.querySelector(OUCHN_OPTION_CONTENT_SELECTOR)
-      if (contentEl) {
-        const text = cleanText(contentEl.textContent || '')
-        if (text && !isTextPlaceholder(text.trim())) {
-          tryPush(text)
-          return
-        }
-      }
-      // 其次整个 .option（可能包含 A. + 内容）
-      const text = cleanText(optEl.textContent || '')
-      if (text && !isTextPlaceholder(text.trim())) {
-        tryPush(text)
-      }
+function extractChoices(element: Element, controls: HTMLInputElement[]): QuestionOption[] {
+  if (controls.length) {
+    return controls.map((input) => {
+      const reference = input.getAttribute('aria-labelledby')?.split(/\s+/)[0]
+      const referenced = reference ? element.ownerDocument.getElementById(reference) : null
+      const row = input.closest('.answer > div, .answer > li, .option')
+      const content = row?.querySelector('.option-content') || input.labels?.[0] || (referenced && element.contains(referenced) ? referenced : null) || row
+      return content ? readOption(row || content, content) : { label: '', text: '', images: []}
     })
-    if (options.length >= 2) return options
   }
+  return Array.from(element.querySelectorAll('.option'), option =>
+    readOption(option, option.querySelector('.option-content') || option))
+}
 
-  // 策略B：Moodle 风格 - .answer .r0/.r1/.r2/.r3
-  // 关键：按顺序遍历，保持选项顺序
-  const moodleRows = element.querySelectorAll('.answer .r0, .answer .r1, .answer .r2, .answer .r3, .answer .r4, .answer .r5')
-  if (moodleRows.length > 0) {
-    moodleRows.forEach((row) => {
-      // 优先 .flex-fill（Bootstrap 5）
-      const flexFill = row.querySelector('.flex-fill')
-      if (flexFill) {
-        const text = cleanText(flexFill.textContent || '')
-        if (text && !isTextPlaceholder(text.trim())) {
-          tryPush(text)
-          return
-        }
-      }
-      // 其次 .d-flex
-      const dFlex = row.querySelector('.d-flex')
-      if (dFlex) {
-        const text = cleanText(dFlex.textContent || '')
-        if (text && !isTextPlaceholder(text.trim())) {
-          tryPush(text)
-          return
-        }
-      }
-      // 其次 label
-      const label = row.querySelector('label')
-      if (label) {
-        const text = cleanText(label.textContent || '')
-        if (text && !isTextPlaceholder(text.trim())) {
-          tryPush(text)
-          return
-        }
-      }
-      // 最后整个 row（可能包含拆分的 A + 内容）
-      const text = cleanText(row.textContent || '')
-      if (text && !isTextPlaceholder(text.trim())) {
-        tryPush(text)
-      }
-    })
-    if (options.length >= 2) return options
+function getControls(element: Element): HTMLInputElement[] {
+  const inputs = element.querySelectorAll<HTMLInputElement>(ANSWER_INPUTS)
+  const candidates = inputs.length ? inputs : element.querySelectorAll<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')
+  return Array.from(candidates).filter(input => !input.closest('.qflag, .clearchoice, .info'))
+}
+
+function extractStructuredOptions(element: Element, type: QuestionType, selects: HTMLSelectElement[]): QuestionOption[] {
+  if (type === QuestionType.DRAG_DROP || type === QuestionType.ORDERING) {
+    const selector = element.classList.contains('ddmatch')
+      ? '.matchorigin .matchdrag'
+      : '.matchdrag, .draghome, .sortablelist > li'
+    return Array.from(element.querySelectorAll(selector), node => readOption(node))
   }
-
-  // 策略C：.answer 内的所有 label（按顺序）
-  const answerLabels = element.querySelectorAll('.answer label')
-  if (answerLabels.length > 0) {
-    answerLabels.forEach((label) => {
-      const text = cleanText(label.textContent || '')
-      if (text && !isTextPlaceholder(text.trim())) {
-        tryPush(text)
-      }
-    })
-    if (options.length >= 2) return options
-  }
-
-  // 策略D：.answer 内的直接子元素（按顺序）
-  const answerDiv = element.querySelector('.answer')
-  if (answerDiv) {
-    const children = answerDiv.children
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i]
-      const text = cleanText(child.textContent || '')
-      if (text && !isTextPlaceholder(text.trim())) {
-        tryPush(text)
-      }
-    }
-    if (options.length >= 2) return options
-  }
-
-  // 策略E：全局 label 扫描（兜底）
-  const allLabels = element.querySelectorAll('label')
-  allLabels.forEach((label) => {
-    const text = cleanText(label.textContent || '')
-    if (text && !isTextPlaceholder(text.trim())) {
-      tryPush(text)
-    }
+  if (type !== QuestionType.MATCHING && type !== QuestionType.CLOZE) return []
+  return selects.map((select, index) => {
+    const prompt = select.closest('tr')?.querySelector('td.text')?.textContent?.trim()
+    const options = Array.from(select.options, option => option.value ? option.text.trim() : '')
+      .filter(text => !isTextPlaceholder(text))
+    const text = options.length === 3
+      ? options.map((option, i) => /^[ABC][.．、)）]\s*/i.test(option) ? option : `${'ABC'[i]}. ${option}`).join('\n')
+      : options.join(' / ')
+    return { label: prompt || `空格 ${index + 1}`, text, images: []}
   })
-
-  return options
 }
 
-/**
- * 提取判断题选项
- */
-function extractTrueFalseOptions(element: Element): string[] {
-  const options: string[] = []
-  const seen = new Set<string>()
-
-  const tryPush = (text: string) => {
-    if (!text) return
-    const norm = text.toLowerCase().trim()
-    if (seen.has(norm)) return
-    seen.add(norm)
-    options.push(text.trim())
-  }
-
-  // 策略1：label[for] 关联
-  element.querySelectorAll('input[type="radio"]').forEach((radio) => {
-    const id = (radio as HTMLInputElement).id
-    if (id) {
-      const label = document.querySelector(`label[for="${id}"]`)
-      if (label) {
-        const t = cleanText(label.textContent || '')
-        if (t) tryPush(t)
-      }
-    }
-  })
-  if (options.length >= 2) return options
-
-  // 策略2：找包含"对"/"错"文字
-  element.querySelectorAll('label').forEach((label) => {
-    const t = cleanText(label.textContent || '')
-    if (t === '对' || t === '错' || t === '正确' || t === '错误' || t === 'true' || t === 'false') {
-      tryPush(t)
-    }
-  })
-  if (options.length >= 2) return options
-
-  // 兜底
-  return ['对', '错']
+function readQuestionNumber(element: Element, fallback: string): string {
+  const sourceNumber = element.querySelector(NUMBER_SELECTOR)?.textContent?.trim()
+  return sourceNumber?.match(/\d+(?:\.\d+)*/)?.[0] || fallback
 }
 
-// ============ 多小题处理 ============
-
-/**
- * 检测是否是综合题（含子题）
- *  XueHua-s/ouchn-learn 的 hasAnalysisSubQuestions
- */
-function hasSubSubjects(element: Element): boolean {
-  const classStr = (element.className || '').toString()
-  if (classStr.includes(OUCHN_ANALYSIS_CLASS)) {
-    return element.querySelectorAll(OUCHN_SUB_SUBJECT_SELECTOR).length > 0
-  }
-  return false
-}
-
-/**
- * 提取综合题的子题
- */
-function extractSubQuestions(parentElement: Element, parentIndex: number): Question[] {
-  const questions: Question[] = []
-
-  // 获取父题描述（阅读材料）
-  const parentDescEl = parentElement.querySelector(OUCHN_DESCRIPTION_SELECTOR) ||
-                       parentElement.querySelector(MOODLE_QTEXT_SELECTOR)
-  const parentDescription = cleanText(parentDescEl?.textContent || '')
-
-  // 截断父材料（避免 token 过长）
-  const truncatedParentDesc = parentDescription.length > 800
-    ? parentDescription.substring(0, 800) + '…[材料截断]'
-    : parentDescription
-
-  const subElements = parentElement.querySelectorAll(OUCHN_SUB_SUBJECT_SELECTOR)
-
-  subElements.forEach((subEl, idx) => {
-    const subIndex = idx + 1
-    const type = detectQuestionType(subEl)
-
-    // 子题描述
-    const subDescEl = subEl.querySelector(OUCHN_DESCRIPTION_SELECTOR) ||
-                      subEl.querySelector(MOODLE_QTEXT_SELECTOR)
-    const subDescription = cleanText(subDescEl?.textContent || '')
-
-    // 合并父材料 + 子题描述
-    const description = [truncatedParentDesc, subDescription].filter(Boolean).join('\n\n')
-
-    // 提取选项
-    let options: string[] = []
-    if (type === QuestionType.TRUE_FALSE) {
-      options = extractTrueFalseOptions(subEl)
-    } else {
-      options = extractChoiceOptions(subEl)
-    }
-
-    const finalType: QuestionType =
-      options.length > 0 && type === QuestionType.UNKNOWN
-        ? QuestionType.SINGLE_CHOICE
-        : type
-
-    questions.push({
-      number: parentIndex * 1000 + subIndex, // 参考：parentIndex * SUB_INDEX_MULTIPLIER + subIndex
-      text: description,
-      type: finalType,
-      options
-    })
-  })
-
-  return questions
-}
-
-// ============ 主提取逻辑 ============
-
-function isRealQuestion(element: Element): boolean {
-  try {
-    if (!element) return false
-    const classStr = (element.className || '').toString()
-    // 说明类跳过
-    if (classStr.includes('description')) return false
-    // 只要有任何答题输入形式就算题目
-    return !!(
-      element.querySelector('.answer') ||
-      element.querySelector('.option') ||
-      element.querySelector(OUCHN_SUB_SUBJECT_SELECTOR) ||
-      element.querySelector('input[type="radio"]') ||
-      element.querySelector('input[type="checkbox"]') ||
-      element.querySelector('input[type="text"]') ||
-      element.querySelector('textarea') ||
-      element.querySelector('select')
-    )
-  } catch {
-    return false
-  }
-}
-
-function buildQuestion(element: Element, index: number): Question | null {
-  try {
-    if (!isRealQuestion(element)) return null
-
-    // 获取题目文本
-    const qtextEl = element.querySelector(MOODLE_QTEXT_SELECTOR) ||
-                    element.querySelector(OUCHN_DESCRIPTION_SELECTOR)
-    const text = cleanText(qtextEl?.textContent || element.textContent || '')
-    if (!text) return null
-
-    const type = detectQuestionType(element)
-
-    // 提取选项
-    let options: string[] = []
-    if (type === QuestionType.TRUE_FALSE) {
-      options = extractTrueFalseOptions(element)
-    } else if (type === QuestionType.SINGLE_CHOICE || type === QuestionType.MULTIPLE_CHOICE || type === QuestionType.UNKNOWN) {
-      options = extractChoiceOptions(element)
-    }
-
-    const finalType: QuestionType =
-      options.length > 0 && type === QuestionType.UNKNOWN
-        ? QuestionType.SINGLE_CHOICE
-        : type
-
-    return {
-      number: index,
-      text,
-      type: finalType,
-      options
-    }
-  } catch {
-    return null
-  }
+function buildQuestion(element: Element, fallback: string, parent?: QuestionContent): Question {
+  const number = readQuestionNumber(element, fallback)
+  const controls = getControls(element)
+  const type = detectType(element, controls)
+  const selects = [QuestionType.CLOZE, QuestionType.MATCHING].includes(type)
+    ? Array.from(element.querySelectorAll<HTMLSelectElement>('select'))
+    : []
+  const blanks = new Map(selects.map((select, index) => [select, index + 1]))
+  const stemElement = element.querySelector(STEM_SELECTOR) ||
+    (type === QuestionType.CLOZE ? element.querySelector('.formulation') : null)
+  const stem = readQuizContent(stemElement, blanks)
+  const choice = [QuestionType.SINGLE_CHOICE, QuestionType.MULTIPLE_CHOICE, QuestionType.TRUE_FALSE].includes(type)
+  const options = choice ? extractChoices(element, controls) : extractStructuredOptions(element, type, selects)
+  const isDragMatch = element.classList.contains('ddmatch')
+  const dropTargets = isDragMatch
+    ? Array.from(element.querySelectorAll('.ablock tr > td.text'), cell => readQuizContent(cell).text).filter(Boolean)
+    : []
+  const warnings: string[] = []
+  if (isDragMatch && !dropTargets.length) warnings.push('未提取到拖放目标')
+  if (!stem.text) warnings.push('未提取到题干')
+  if (choice && (options.length < 2 || options.some(option => !option.text && !option.images.length))) warnings.push('选项可能不完整')
+  if ([QuestionType.DRAG_DROP, QuestionType.MATCHING, QuestionType.CLOZE, QuestionType.ORDERING].includes(type) && !options.length) warnings.push('未提取到交互选项')
+  if (type === QuestionType.UNKNOWN) warnings.push('题型未识别')
+  const text = [parent?.text, stem.text].filter(Boolean).join('\n\n')
+  const images = [...(parent?.images || []), ...stem.images]
+  if ([text, ...options.map(option => option.text)].reduce((count, item) => count + (item.match(/\[图片(?:：[^\]]*)?\]/g)?.length || 0), 0) > images.length + options.reduce((count, option) => count + option.images.length, 0)) warnings.push('有图片无法读取链接')
+  const target = element.id ? element : element.parentElement?.closest(':is(.que, .subject, .sub-subject)[id]')
+  return { id: element.id || `quiz-question-${fallback}`, number, anchorId: target?.id || undefined, type, text, images, options, dropTargets, warnings }
 }
 
 export class QuizExtractorService {
-  isQuizPage(): boolean {
+  extractQuestions(): ExtractResult {
     try {
-      return !!(window?.location?.href?.includes(QUIZ_URL_PATTERN))
-    } catch {
-      return false
-    }
-  }
-
-  extractQuestions(mode: 'smart' | 'brute' | 'ultra'): ExtractResult {
-    try {
-      if (typeof document === 'undefined') {
-        return { success: false, count: 0, message: 'DOM 不可用', questions: []}
-      }
-
-      // 收集题目元素（兼容 Moodle 和 OUCHN）
-      let elements: Element[] = []
-
-      if (mode === 'smart') {
-        elements = Array.from(document.querySelectorAll(`${MOODLE_SUBJECT_SELECTOR}, ${OUCHN_SUBJECT_SELECTOR}`))
-      } else if (mode === 'brute') {
-        elements = Array.from(document.querySelectorAll(`${MOODLE_SUBJECT_SELECTOR}, ${OUCHN_SUBJECT_SELECTOR}, [class*="question"]`))
-      } else {
-        // ultra: 更多选择器
-        const selectors = [
-          MOODLE_SUBJECT_SELECTOR,
-          OUCHN_SUBJECT_SELECTOR,
-          '[class*="question"]',
-          '[id*="question"]'
-        ]
-        const seenKeys = new Set<string>()
-        selectors.forEach((sel) => {
-          document.querySelectorAll(sel).forEach((el) => {
-            const key = el.getAttribute('id') || el.className + (el.textContent || '').substring(0, 50)
-            if (!seenKeys.has(key)) {
-              seenKeys.add(key)
-              elements.push(el)
-            }
-          })
+      const primary = Array.from(document.querySelectorAll(QUESTION_SELECTOR))
+      const roots = primary.length
+        ? primary.filter(element => !element.classList.contains('description') && !element.closest(SUBQUESTION_SELECTOR))
+        : Array.from(document.querySelectorAll(FALLBACK_SELECTOR)).filter((element) => {
+          const stem = element.querySelector(STEM_SELECTOR)
+          return stem?.closest(FALLBACK_SELECTOR) === element
         })
-      }
-
-      const questions: Question[] = []
-      let rawIndex = 0
-
-      elements.forEach((element) => {
-        rawIndex++
-
-        // 检测是否是综合题（含子题）
-        if (hasSubSubjects(element)) {
-          const subQuestions = extractSubQuestions(element, rawIndex)
-          if (subQuestions.length > 0) {
-            questions.push(...subQuestions)
-            return
-          }
-        }
-
-        const q = buildQuestion(element, questions.length + 1)
-        if (q) {
-          questions.push(q)
-        }
+      const questions = roots.flatMap((element, index) => {
+        const fallback = String(index + 1)
+        const subquestions = Array.from(element.querySelectorAll(SUBQUESTION_SELECTOR))
+        if (!subquestions.length) return [buildQuestion(element, fallback)]
+        const parentNumber = readQuestionNumber(element, fallback)
+        const material = readQuizContent(element.querySelector('.subject-description, .qtext'))
+        return subquestions.map((sub, i) => buildQuestion(sub, `${parentNumber}.${i + 1}`, material))
       })
-
-      return {
-        success: true,
-        count: questions.length,
-        message: questions.length > 0
-          ? `找到 ${questions.length} 道题目`
-          : '未找到任何题目（请确认在答题页）',
-        questions
-      }
+      return { success: true, count: questions.length, questions, message: questions.length ? `本页找到 ${questions.length} 道题` : '本页未找到题目，请打开作答页或评阅页' }
     } catch (error) {
-      return {
-        success: false,
-        count: 0,
-        message: `提取失败: ${error instanceof Error ? error.message : String(error)}`,
-        questions: []
-      }
+      console.warn('[答题助手] 读取题目失败', error)
+      return { success: false, count: 0, questions: [], message: '读取题目失败，请刷新页面后重试' }
     }
   }
 
   formatQuestions(questions: Question[]): string {
-    try {
-      if (!questions?.length) return ''
-      const parts: string[] = []
-      questions.forEach((q) => {
-        // 子题显示为 "21.1" 格式
-        const displayNum = q.number >= 1000
-          ? `${Math.floor(q.number / 1000)}.${q.number % 1000}`
-          : String(q.number)
-
-        parts.push(`${displayNum}. [${q.type}] ${q.text}`)
-        if (q.options?.length) {
-          const startCode = 'A'.charCodeAt(0)
-          q.options.forEach((opt, i) => {
-            parts.push(`  ${String.fromCharCode(startCode + i)}. ${opt}`)
-          })
-        }
-        parts.push('')
-      })
-      return parts.join('\n').trim()
-    } catch {
-      return ''
+    function formatContent(content: QuestionContent): string {
+      return [content.text, ...content.images.map(image => `[题图${image.alt ? `：${image.alt}` : ''}] ${image.src}`)].filter(Boolean).join('\n')
     }
+    return questions.map(question => [
+      `${question.number}. [${question.type}] ${formatContent(question)}`,
+      ...(question.dropTargets.length ? ['拖放目标', ...question.dropTargets, '可拖动选项'] : []),
+      ...question.options.map((option) => {
+        const content = formatContent(option) || '〔选项内容缺失〕'
+        const label = option.label ? `${option.label}.${content.includes('\n') ? '\n    ' : ' '}` : ''
+        return `  ${label}${content.replace(/\n/g, '\n    ')}`
+      }),
+      ...question.warnings.map(warning => `  提取提示：${warning}`)
+    ].join('\n')).join('\n\n')
   }
 
   async copyToClipboard(text: string): Promise<boolean> {

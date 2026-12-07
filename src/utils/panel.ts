@@ -49,3 +49,10 @@ export const PANEL_CONFIG_MAP: Record<PanelType, PanelConfig> = {
 export function getPanelConfig(panelType: PanelType): PanelConfig {
   return PANEL_CONFIG_MAP[panelType] || PANEL_CONFIG_MAP[PanelType.FLOATING]
 }
+
+export const QUIZ_PREVIEW_LAYOUT = {
+  width: 360,
+  gap: 12,
+  viewportMargin: 8,
+  minVerticalRoom: 360
+} as const
