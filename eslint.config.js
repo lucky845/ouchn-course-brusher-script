@@ -256,6 +256,15 @@ export default tseslint.config(
   },
 
   {
+    // 测试用例要直接读写 console 来断言守卫行为（例如 antiDebugBypass 会接管 console.*），
+    // 这属于被测对象的操作面而不是调试残留，因此放开 no-console。
+    files: ['**/*.test.ts'],
+    rules: {
+      'no-console': 'off',
+    },
+  },
+
+  {
     files: ['vite.config.ts', '*.config.{js,ts,mjs,cjs}'],
     languageOptions: {
       globals: {
