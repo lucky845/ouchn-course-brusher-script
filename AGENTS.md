@@ -13,7 +13,7 @@
 - **课程详情页助手**（v2.2.0 新增）：章节导航、进度概览、书签、搜索、提醒、跨面板联动
 - **侧边栏状态显示**（v2.2.1 新增）：在刷课页面侧边栏显示活动完成状态，通过 moduleId 匹配课程完成情况
 
-**版本**：v2.3.0
+**版本**：v2.4.0
 **构建产物**：`dist/ouchn-course-brusher-vue.user.js`
 
 ## 技术栈
@@ -52,13 +52,15 @@ src/
 │   ├── quizExtractor.ts     # 题目提取
 │   ├── settingsStore.ts     # 配置持久化
 │   ├── wakeLock.ts          # 防息屏
-│   ├── antiDetection.ts     # 防检测
+│   ├── antiDetection.ts     # 防检测（行为模拟）
+│   ├── antiDebugBypass.ts   # 反调试底座（v2.4.0）
 │   └── constants.ts         # 常量定义
 ├── styles/              # 全局样式（v2.2.6）
 │   ├── theme.css            # 设计令牌 + 共享组件类（毛玻璃/暗色）
 │   └── theme.spec.mjs       # 主题令牌守卫（npm run test:theme）
 ├── types/               # 类型定义
-│   └── index.ts             # 集中管理所有类型
+│   ├── index.ts             # 集中管理所有类型
+│   └── userscript.d.ts      # 油猴注入全局声明（v2.4.0）
 ├── utils/               # 工具函数
     ├── url.ts               # URL 解析、页面判断
     ├── text.ts              # 文本清理、占位符判断
@@ -336,4 +338,4 @@ URL 工具函数：
 
 ---
 
-**最后更新**：2026-11-18
+**最后更新**：2026-12-08

@@ -2,6 +2,26 @@
 
 所有版本更新记录，按发布时间倒序排列。
 
+## v2.4.0 (2026-12-08)
+
+### 新增
+
+- 新增反调试能力（`src/services/antiDebugBypass.ts`），在 `document-start` 阶段把上游 Greasyfork「浏览器控制台防检测」脚本的核心手法移植进来，作为与业务逻辑无关的安全底座：
+  - `setInterval` / `setTimeout` 中的 `debugger` 陷阱：按原生 `toString` 读回调源码，命中后把回调替换为空函数，页面心跳照跑但不会断点
+  - `Function` 构造器守卫：`new Function('debugger')` 形式注入的源码在构造时剔除 `debugger` 关键字
+  - 时间源同步：`Date.now` / `performance.now` / `Date.prototype.getTime` 在同一段同步代码内冻结为同一值，使「执行耗时超过阈值即判定 DevTools 打开」的检测恒为 0；冻结粒度为一个微任务，跨事件循环立即重新采样，解析出的历史/未来时间戳（课程截止日期等）原样返回
+  - `console.clear` 节流：启动后 5 秒内与 750ms 内重复清屏被忽略，另保留 `console._clear()` 供手动清屏
+  - 日志陷阱过滤：`console.log` / `console.table` 丢弃带自定义 `toString` 或带自有 `id` getter 的参数，阻断「只有 DevTools 打开浏览器才会序列化参数」的回读检测
+  - `devtoolsFormatters` 黑洞数组：`push` 不报错但长度恒为 0，检测用的 `header()` 回调永远不会被浏览器调用
+  - 视口尺寸伪装：`outerWidth` / `outerHeight` 恒等于 `innerWidth` / `innerHeight`
+  - 快捷键拦截：捕获阶段拦截 F12、`Ctrl+Shift+I/J/C`、`Cmd+Alt+I` 与右键菜单
+- 所有原生函数经 `Proxy` 包裹，`toString` 仍返回 `[native code]` 字样，页面反查改造痕迹时看不出来；重复安装由 `WeakSet` 去重，不会层层套娃。
+- 未移植上游的「控制台过滤」与「自定义用户代码」两块，它们依赖 `GM_registerMenuCommand` / `GM_addElement`，本项目未声明这两个授权；上游 `@require` 的第三方检测库改为不依赖外部脚本的自实现。
+
+### 说明
+
+- 反调试底座在脚本启动时无条件安装，不受面板「🛡️ 防检测」开关控制——开关管理的仍然只是行为模拟（`antiDetection.ts`，随机滚动与心跳）。DevTools 限制必须在页面脚本执行前失效，等用户点开关已经晚了。
+
 ## v2.3.0 (2026-12-07)
 
 ### 新增
