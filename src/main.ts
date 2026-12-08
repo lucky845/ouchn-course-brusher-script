@@ -11,10 +11,12 @@ import { applyTheme } from './utils/theme'
 
 applyTheme(settingsStoreService.get().theme)
 
+// 反调试必须抢在页面脚本之前装上（@run-at document-start），
+// 因此它不受面板里的“防检测”开关控制——那个开关管的是行为模拟（随机滚动/心跳）
 try {
   installAntiDebugBypass()
-} catch (e) {
-  // 静默
+} catch (error) {
+  console.warn('[刷课脚本] 反调试能力安装失败，脚本将以无保护模式运行', error)
 }
 
 console.log('[刷课脚本] 正在初始化...')
